@@ -59,7 +59,11 @@ export class VisionLayer {
       root.addChild(new Graphics().rect(0, 0, width, height).fill({ color: 0x05060a, alpha: darkness }))
       root.addChild(polygonGraphics(vision.lights.map((light) => light.dim), DIM_REVEAL, true))
       root.addChild(polygonGraphics(vision.lights.flatMap((light) => (light.bright ? [light.bright] : [])), 1, true))
-      if (vision.fog) root.addChild(polygonGraphics(vision.fog.viewers.flatMap((viewer) => (viewer.sight ? [viewer.sight] : [])), DARKVISION_REVEAL, true))
+      if (vision.fog) {
+        root.addChild(polygonGraphics(vision.fog.viewers.flatMap((viewer) => (viewer.sight && !viewer.ignoreDarkness ? [viewer.sight] : [])), DARKVISION_REVEAL, true))
+        // Ignorar Escuridão: a escuridão some em toda a linha de visão do observador.
+        root.addChild(polygonGraphics(vision.fog.viewers.flatMap((viewer) => (viewer.ignoreDarkness ? [viewer.los] : [])), 1, true))
+      }
       this.darknessTexture = this.draw(root, this.darknessTexture, width, height, scale, 0)
       this.darkness.texture = this.darknessTexture
       this.darkness.scale.set(1 / scale)
@@ -80,6 +84,8 @@ export class VisionLayer {
       root.addChild(explored)
     }
     root.addChild(polygonGraphics(fog.viewers.flatMap((viewer) => (viewer.sight ? [viewer.sight] : [])), 1, true))
+    // Ignorar Escuridão revela a linha de visão inteira, mas não atravessa paredes nem a névoa além dela.
+    root.addChild(polygonGraphics(fog.viewers.flatMap((viewer) => (viewer.ignoreDarkness ? [viewer.los] : [])), 1, true))
     const lineOfSight = fog.viewers.map((viewer) => viewer.los)
     if (fog.globalLight) root.addChild(polygonGraphics(lineOfSight, 1, true))
     else if (vision.lights.length) {

@@ -35,7 +35,7 @@ describe("projeção da Vista dos Jogadores", () => {
   })
 
   it("mantém o espelhamento do token", () => {
-    const token = { name: "Raposa", x: 10, y: 20, size: 1, image: null, rotation: 0, mirror: true, hidden: false, locked: false, disposition: "friendly", elevation: 0, bars: [], showName: true, actor: null, vision: { enabled: true, range: 0 }, light: { bright: 0, dim: 0, color: "#ffb45a" } } as TokenData
+    const token = { name: "Raposa", x: 10, y: 20, size: 1, image: null, rotation: 0, mirror: true, hidden: false, locked: false, disposition: "friendly", elevation: 0, bars: [], showName: true, actor: null, vision: { enabled: true, range: 0, ignoreDarkness: false }, light: { bright: 0, dim: 0, color: "#ffb45a" } } as TokenData
     const result = projectScene({ scene: document("scene-1", "scene", sceneData), children: { tokens: [document("token-1", "token", token)], tiles: [], drawings: [], notes: [] }, bars: "friendly" })
     expect(result.children[0]!.data).toHaveProperty("mirror", true)
   })

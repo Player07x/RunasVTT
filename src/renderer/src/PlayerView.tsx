@@ -1,24 +1,33 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { ExternalLink, Hand, KeyRound, LoaderCircle, Ruler, ScrollText, Volume2, VolumeX, X, ZoomIn, ZoomOut } from "lucide-react"
+import { ExternalLink, Hand, KeyRound, LoaderCircle, LocateFixed, Ruler, ScrollText, Volume2, VolumeX, X, ZoomIn, ZoomOut } from "lucide-react"
 import type { SceneChildren } from "./document-store"
 import { configurePlayerAssets, resolveAssetUrl } from "./api"
 import { AudioEngine } from "./audio-engine"
 import { DEFAULT_AUDIO_MIX, type AudioState } from "../../shared/audio"
 import { FLOAT_COLORS, SceneView, type SceneTool } from "./canvas/SceneView"
 import { useSceneKeyboard } from "./canvas/keyboard"
-import { defaultKeyBindings, keyLabel } from "../../shared/settings"
+import { actionForKey, defaultKeyBindings, keyLabel, PAN_ACTIONS, type PanAction } from "../../shared/settings"
 import type { PlayerProjection, PlayerRuler, PlayerWireMessage } from "../../shared/player"
 import type { SceneData } from "../../shared/scene"
 import type { WorldDocument } from "../../shared/world"
 
 const BINDINGS = defaultKeyBindings()
 const VOLUME_KEY = "runas-vtt.player-volume"
+const CAMERA_LOCK_KEY = "runas-vtt.player-camera-lock"
+/** Intervalo entre passos ao segurar uma tecla (abaixo do limite de 8 pedidos/s do servidor). */
+const STEP_MS = 180
 
 interface PlayerSeatIdentity { slotId: string; label: string }
 
 function readVolume(): number {
   try { const value = Number(localStorage.getItem(VOLUME_KEY)); return Number.isFinite(value) && localStorage.getItem(VOLUME_KEY) !== null ? Math.min(1, Math.max(0, value)) : 0.8 } catch { return 0.8 }
 }
+
+function readCameraLock(): boolean {
+  try { return localStorage.getItem(CAMERA_LOCK_KEY) === "1" } catch { return false }
+}
+
+const isPanAction = (action: string | null): action is PanAction => action !== null && action in PAN_ACTIONS
 
 function documentOf(value: { id: string; type: WorldDocument["type"]; parentId: string | null; sort: number; data: unknown }): WorldDocument {
   // Timestamps are intentionally synthetic: they are not part of the wire
@@ -75,6 +84,14 @@ export function PlayerView() {
   // Guardado à parte do `toolsOpen`: fechar o painel não recarrega a ficha nem perde o que foi digitado.
   const [toolsUrl, setToolsUrl] = useState<string | null>(null)
   const pendingRejects = useRef<{ tokenId: string; reason: string }[]>([])
+  // Câmera travada no token do assento: ela segue o token, e as teclas de direção andam com ele.
+  const [cameraLock, setCameraLock] = useState(readCameraLock)
+  const ownTokenId = useRef<string | null>(null)
+  const walk = useRef<{ tokenId: string; target: { x: number; y: number } } | null>(null)
+  const walkKeys = useRef(new Set<PanAction>())
+  const walkTimer = useRef<number | null>(null)
+  const followed = useRef<{ x: number; y: number } | null>(null)
+  const lastStep = useRef(0)
 
   useEffect(() => {
     const key = transmissionKey
@@ -166,10 +183,73 @@ export function PlayerView() {
     current.setRemoteRuler(ruler.current)
     if (pendingCamera.current) { current.setCamera(pendingCamera.current.center, pendingCamera.current.zoom); pendingCamera.current = null }
     for (const float of pendingFloats.current.splice(0)) current.floatText(float.tokenId, float.text, float.color)
-    for (const reject of pendingRejects.current.splice(0)) { current.revertToken(reject.tokenId); setNotice(reject.reason) }
+    for (const reject of pendingRejects.current.splice(0)) {
+      if (walk.current?.tokenId === reject.tokenId) walk.current = null
+      current.revertToken(reject.tokenId)
+      setNotice(reject.reason)
+    }
+    ownTokenId.current = seat ? projection.current.children.find((child) => {
+      const data = child.data as { disposition?: string; playerSlotId?: string }
+      return child.type === "token" && data.disposition === "player" && data.playerSlotId === seat.slotId
+    })?.id ?? null : null
+    const pending = walk.current
+    if (pending) {
+      const saved = current.tokenPosition(pending.tokenId)
+      if (!saved) walk.current = null
+      else if (saved.x === pending.target.x && saved.y === pending.target.y) { if (walkKeys.current.size === 0) walk.current = null }
+      // Passo ainda sem resposta: a cena nova não puxa o token de volta.
+      else current.placeToken(pending.tokenId, pending.target)
+    }
+    if (cameraLock) followOwnToken()
     engine.current?.apply(audio.current)
     setPlayingCount(audio.current?.sounds.length ?? 0)
   }, [ready, revision])
+
+  /** Centraliza a câmera no token do assento quando ele muda de lugar. */
+  function followOwnToken(force = false): void {
+    const current = view.current
+    const id = ownTokenId.current
+    if (!current || !id) return
+    const position = walk.current?.tokenId === id ? walk.current.target : current.tokenPosition(id)
+    if (!position) return
+    if (!force && followed.current && followed.current.x === position.x && followed.current.y === position.y) return
+    followed.current = position
+    current.setCamera(position)
+  }
+
+  function walkStep(): void {
+    const current = view.current
+    const id = ownTokenId.current
+    let x = 0
+    let y = 0
+    for (const action of walkKeys.current) { x += PAN_ACTIONS[action][0]; y += PAN_ACTIONS[action][1] }
+    if (!current || !id || (x === 0 && y === 0)) return
+    // Toques rápidos não passam do limite do servidor; segurar a tecla anda a cada STEP_MS.
+    const now = performance.now()
+    if (now - lastStep.current < STEP_MS - 20) return
+    const from = walk.current?.tokenId === id ? walk.current.target : null
+    const next = current.stepToken(id, Math.sign(x), Math.sign(y), from)
+    if (!next) return
+    lastStep.current = now
+    walk.current = { tokenId: id, target: next }
+    followOwnToken()
+  }
+
+  function stopWalking(): void {
+    walkKeys.current.clear()
+    if (walkTimer.current !== null) { window.clearInterval(walkTimer.current); walkTimer.current = null }
+  }
+
+  useEffect(() => {
+    try { localStorage.setItem(CAMERA_LOCK_KEY, cameraLock ? "1" : "0") } catch { /* preferência opcional */ }
+    if (cameraLock) { view.current?.setPanDirection({ x: 0, y: 0 }); followOwnToken(true) }
+    else stopWalking()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraLock, ready])
+  useEffect(() => {
+    window.addEventListener("blur", stopWalking)
+    return () => { window.removeEventListener("blur", stopWalking); stopWalking() }
+  }, [])
 
   // Um só volume na página (o mestre já equilibra música, ambiente e efeitos).
   useEffect(() => {
@@ -209,8 +289,27 @@ export function PlayerView() {
     else if (action === "toolSelect" || action === "cancel") setTool("select")
   }, false)
   useEffect(() => {
-    const down = (event: KeyboardEvent) => keyboard.onKeyDown(event)
-    const up = (event: KeyboardEvent) => keyboard.onKeyUp(event)
+    // Com a câmera travada, as teclas de direção (WASD e setas) andam com o token do assento.
+    const walking = (event: KeyboardEvent) => {
+      if (!cameraLock || event.ctrlKey || event.metaKey || event.altKey) return null
+      if ((event.target as HTMLElement | null)?.closest?.("input, select, textarea")) return null
+      const action = actionForKey(BINDINGS, event.code)
+      return isPanAction(action) ? action : null
+    }
+    const down = (event: KeyboardEvent) => {
+      const action = walking(event)
+      if (!action) { keyboard.onKeyDown(event); return }
+      event.preventDefault()
+      if (event.repeat || walkKeys.current.has(action)) return
+      walkKeys.current.add(action)
+      if (walkTimer.current === null) { walkStep(); walkTimer.current = window.setInterval(walkStep, STEP_MS) }
+    }
+    const up = (event: KeyboardEvent) => {
+      const action = walking(event)
+      if (!action) { keyboard.onKeyUp(event); return }
+      walkKeys.current.delete(action)
+      if (walkKeys.current.size === 0) stopWalking()
+    }
     window.addEventListener("keydown", down)
     window.addEventListener("keyup", up)
     return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up) }
@@ -226,6 +325,7 @@ export function PlayerView() {
       <span className="player-tools-divider" aria-hidden="true" />
       <button title="Aproximar (ou afaste dois dedos na tela)" aria-label="Aproximar" onClick={() => view.current?.zoomBy(1.25)}><ZoomIn size={17} /></button>
       <button title="Afastar (ou aproxime dois dedos na tela)" aria-label="Afastar" onClick={() => view.current?.zoomBy(0.8)}><ZoomOut size={17} /></button>
+      {seat && <button className={cameraLock ? "active" : ""} title={cameraLock ? "Câmera travada no seu token: WASD ou setas andam com ele (clique para destravar)" : "Travar a câmera no seu token (WASD ou setas passam a andar com ele)"} aria-label="Travar a câmera no meu token" aria-pressed={cameraLock} onClick={() => setCameraLock((value) => !value)}><LocateFixed size={17} /></button>}
       {seat && <><span className="player-tools-divider" aria-hidden="true" /><button className={toolsOpen ? "active" : ""} title="Abrir a ficha (Runas Tools)" aria-label="Abrir a ficha" aria-expanded={toolsOpen} onClick={() => toolsOpen ? setToolsOpen(false) : openTools()}><ScrollText size={17} /></button></>}
     </nav>}
     {connected && <div className="player-audio">

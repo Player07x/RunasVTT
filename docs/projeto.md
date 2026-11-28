@@ -287,6 +287,7 @@ Registradas em 2026-09-18.
 |0014|Regiões com gatilhos (teleporte, texto) no processo principal e terreno difícil na régua; jogadores só recebem forma e terreno das regiões visíveis|Os gatilhos valem para qualquer movimento, inclusive o feito pela ponte com os sites|
 |0019|Sessões com assentos efêmeros: código por assento, ficha por HTTP com revisão e conflito, WebSocket só para avisos, ficha guardada no mundo (`seat-character`)|Pedido do usuário (M20). O WebSocket artesanal não carrega envelopes de megabytes, e o envelope opaco não admite merge|
 |0020|O VTT serve o Runas Tools ao jogador, na origem da Vista dos Jogadores, a partir do espelho local, injetando um shim de `window.runasVTT`|Uma página HTTPS não abre `ws://IP:porta`: sem isso, o recurso dependeria de internet e túnel até em mesa presencial|
+|0022|Token com "Ignorar Escuridão" (linha de visão inteira iluminada, sem atravessar paredes nem a névoa) e câmera travada na Vista dos Jogadores, com WASD andando pelo mesmo pedido "mover"|Pedido do usuário; nenhum pedido novo de espectador|
 
 Os ADRs detalhados ficam em [`docs/adr/`](adr/).
 
@@ -567,6 +568,12 @@ Atualizado em 2026-09-18.
 
 **Fases 0 a 10 concluídas.** Os ADRs 0019 e 0020 foram aceitos; a sessão de jogadores foi publicada com a Release `v0.3.1`, incluindo o instalador Windows e o seed offline atualizado do Runas Tools.
 
+### Ignorar Escuridão e câmera travada (2026-11-28, ADR 0022)
+
+* **Token → Visão e luz → "Ignorar Escuridão":** o token enxerga tudo na linha de visão mesmo no breu, mas paredes e portas fechadas continuam bloqueando, e o resto do mapa segue sob a névoa.
+* **Vista dos Jogadores → botão "Travar a câmera no meu token"** (só com assento): a câmera segue o token do jogador, e WASD ou as setas andam uma célula por vez (segurando, a cada 180 ms). O VTT valida cada passo como um arraste.
+* **Verificação:** 150 testes; servidor real da Vista com a página compilada: WASD destravado não move, travado anda célula a célula, segurar anda até a borda, a parede recusa com aviso e a câmera acompanha. No WebGL do Electron, com escuridão 1 e sem luz, a sala do token aparece inteira, e o inimigo atrás da parede, não.
+
 \---
 
 ## 11\. Pendências e riscos
@@ -616,6 +623,7 @@ Atualizado em 2026-09-18.
 
 |Data|Mudança|
 |-|-|
+|2026-11-28|Token com "Ignorar Escuridão" (ADR 0022): a linha de visão inteira conta como iluminada para ele, a escuridão some ali, e paredes e névoa continuam valendo. Vista dos Jogadores com "Travar a câmera no meu token": a câmera segue o token do assento e WASD/setas andam uma célula por passo, pelo mesmo pedido "mover" validado no VTT.|
 |2026-09-22|Ficha do assento deixava de valer ao mover o token. `syncSeatCharacterFromToken` roda a cada gravação do token — e um arraste no mapa é uma gravação —, e reescrevia a ficha subindo a revisão toda vez. O aviso derrubava o que o jogador estava digitando, e o `PUT` seguinte chegava com `baseRevision` velho e voltava 409; como o jogador move o próprio token (ADR 0017), ele apagava a própria ficha ao andar. Agora a gravação só acontece quando envelope, resumo, token, cena ou tamanho mudam de fato (`sameSeatCharacter`); posição e o resto do token não pertencem à ficha. Teste de integração cobre os dois lados: mover não mexe na revisão, editar continua avisando o jogador.|
 |2026-09-22|Tráfego do assento pelo túnel, com todos os jogadores remotos. Medido: com a tela parada, o shim relia a ficha **2 vezes a cada 2,5 s** (~48/min por jogador), e cada leitura devolve o `envelope` inteiro mais o `tokenImage` em base64 — ~209 KB numa ficha com imagem, ou **~10 MB/min** subindo pelo upload da casa do mestre, por jogador, sem ninguém tocar em nada. A sondagem passa a existir só quando o WebSocket está fechado e só avisa quando a revisão muda de fato; leituras simultâneas são deduplicadas e reaproveitadas por 1 s. Medido depois: **1 leitura, e para**. Em paralelo, `serveTools` respondia `no-cache` **sem validador** — o espelho descarta o ETag da origem —, então cada navegação dentro do Tools rebaixava todo o JavaScript pelo túnel; agora `/_next/static/` (nome com hash) vai como `immutable` e o resto ganha ETag com 304. Medido: ao voltar para a Galeria, 12 de 12 arquivos vieram do cache local, 0 bytes de rede. Também: botão **Limpar** no Registro, que só crescia. **Ainda não lançado:** está em `main`, sem tag — o instalador publicado segue o `v0.3.4`.|
 |2026-09-21|Correção do `crypto.randomUUID` no assento: `http://IP:porta` não é contexto seguro e o navegador esconde `randomUUID` aí — só `127.0.0.1` escapa, que é justamente a janela local do mestre, por isso a falha não aparecia nos testes locais nem no site publicado (HTTPS). O Runas Tools chama `randomUUID` sem proteção ao importar, salvar e criar fichas, e o shim o chamava no `mutationId`: o jogador da rede local via "crypto.randomUUID is not a function" no ZIP (sem `try`) e "arquivo de ficha inválido" no JSON avulso (a mensagem enganosa do `catch`). O shim passa a repor `randomUUID` por `getRandomValues` (UUID v4 válido, disponível fora de contexto seguro) e é injetado no **começo** do `<head>`, antes dos scripts do Tools. Medido em `http://192.168.15.12`: importar falhava e passou a funcionar; removida a reposição em tempo de execução, a falha volta. Release `v0.3.4`.|
